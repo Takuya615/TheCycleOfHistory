@@ -407,6 +407,9 @@
     background:var(--void-2);border:1px solid var(--instrument-dim);border-radius:14px;
     padding:12px;display:none;flex-direction:column;gap:4px;min-width:200px;
     box-shadow:0 16px 40px rgba(0,0,0,.45);
+    max-height:calc(100vh - env(safe-area-inset-top,0px) - 74px);
+    max-height:calc(100dvh - env(safe-area-inset-top,0px) - 74px);
+    overflow-y:auto;overscroll-behavior:contain;
   }
   .settings-panel.open{display:flex;}
   .settings-panel .s-title{
@@ -438,6 +441,10 @@
   .settings-panel .s-divider{height:1px;background:var(--instrument-dim);margin:6px 4px;}
   .palette-option.s-danger .p-name{color:#c06a52;}
   .palette-option.s-danger:hover{border-color:rgba(176,80,63,.4);}
+  .s-note{
+    font-size:calc(11px * var(--fs));line-height:1.6;color:var(--muted);
+    padding:2px 10px 6px;max-width:230px;
+  }
 
   /* ---------- onboarding (初回ウォークスルー) ---------- */
   .onboard-scrim{
@@ -688,6 +695,14 @@
     <button class="palette-option tech" id="replayOnboardBtn">
       <span class="p-name">使い方を見る</span>
     </button>
+    <div id="analyticsSetting" hidden>
+      <div class="s-divider"></div>
+      <button class="palette-option tech" id="analyticsBtn" role="switch" aria-checked="true">
+        <span class="p-name">使われ方の記録</span>
+        <span class="s-switch"></span>
+      </button>
+      <div class="s-note">続けて使われているかを知るため、「はじめて開いた」「何日後にまた開いた」だけを、だれか分からない形で送っています。名前やメールアドレスなどは送りません。</div>
+    </div>
     <div class="s-divider"></div>
     <button class="palette-option tech s-danger" id="resetDataBtn">
       <span class="p-name">データをリセット</span>
@@ -982,6 +997,103 @@ document.getElementById('largeTextBtn').addEventListener('click', () => {
 document.getElementById('settingsBtn').addEventListener('click', () => {
   document.getElementById('settingsPanel').classList.toggle('open');
 });
+
+/* ==================================================================
+   使われ方の記録（匿名・継続率の計測、GoatCounter）
+   ================================================================== */
+// GoatCounter のサイトコード（https://<コード>.goatcounter.com）。空のあいだは何も送らず、設定の項目も出さない。
+const GOATCOUNTER_CODE = 'rekishi-no-kyuden';
+const ANALYTICS_OPT_KEY = 'rekishiNoKyuden.analytics.v1';        // '0' のときオフ
+const ANALYTICS_STATE_KEY = 'rekishiNoKyuden.analyticsState.v1'; // { first: 初回起動日, sent: 送信済みイベント }
+
+// 初回起動日から days 日以上たって開いたとき、端末ごとに1回だけ送る。
+const ANALYTICS_EVENTS = [
+  { days: 0,  path: 'first-open', title: '初回起動' },
+  { days: 1,  path: 'return-d1',  title: '再訪(2日目以降)' },
+  { days: 3,  path: 'return-d3',  title: '3日後に再訪' },
+  { days: 7,  path: 'return-d7',  title: '7日後に再訪' },
+  { days: 14, path: 'return-d14', title: '14日後に再訪' },
+  { days: 30, path: 'return-d30', title: '30日後に再訪' }
+];
+
+function analyticsEnabled(){
+  if (!GOATCOUNTER_CODE) return false;
+  try{ return localStorage.getItem(ANALYTICS_OPT_KEY) !== '0'; }
+  catch(e){ return false; }
+}
+
+// 開発中の閲覧(localhost・file)は計測に混ぜない。
+function analyticsIsLocalHost(){
+  const h = location.hostname;
+  return location.protocol === 'file:' || h === 'localhost' || h === '127.0.0.1' || h === '[::1]' || h.endsWith('.localhost');
+}
+
+function analyticsToday(){
+  const d = new Date();
+  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+}
+
+function analyticsDaysBetween(from, to){
+  const a = from.split('-').map(Number), b = to.split('-').map(Number);
+  return Math.round((Date.UTC(b[0], b[1] - 1, b[2]) - Date.UTC(a[0], a[1] - 1, a[2])) / 86400000);
+}
+
+function analyticsDueEvents(state, today){
+  const days = analyticsDaysBetween(state.first, today);
+  return ANALYTICS_EVENTS.filter(ev => days >= ev.days && !state.sent.includes(ev.path));
+}
+
+function analyticsSend(ev){
+  const url = `https://${GOATCOUNTER_CODE}.goatcounter.com/count?` + new URLSearchParams({
+    p: ev.path, t: ev.title, e: 'true', rnd: Math.random().toString(36).slice(2, 7)
+  });
+  let queued = false;
+  try{ queued = !!(navigator.sendBeacon && navigator.sendBeacon(url)); }catch(e){}
+  if (!queued) new Image().src = url;
+}
+
+function trackRetention(){
+  if (!analyticsEnabled() || analyticsIsLocalHost() || navigator.onLine === false) return;
+  let state = null;
+  try{ state = JSON.parse(localStorage.getItem(ANALYTICS_STATE_KEY)); }catch(e){}
+  const today = analyticsToday();
+  if (!state || typeof state.first !== 'string' || !Array.isArray(state.sent)) state = { first: today, sent: [] };
+  const due = analyticsDueEvents(state, today);
+  if (!due.length) return;
+  // 送信済みの印を先に保存できたときだけ送る（保存できないと毎回「初回」になってしまうため）。
+  due.forEach(ev => state.sent.push(ev.path));
+  try{ localStorage.setItem(ANALYTICS_STATE_KEY, JSON.stringify(state)); }catch(e){ return; }
+  due.forEach(analyticsSend);
+}
+
+function applyAnalyticsSwitch(){
+  const on = analyticsEnabled();
+  const btn = document.getElementById('analyticsBtn');
+  btn.classList.toggle('on', on);
+  btn.setAttribute('aria-checked', String(on));
+}
+
+document.getElementById('analyticsBtn').addEventListener('click', () => {
+  const next = !analyticsEnabled();
+  try{
+    localStorage.setItem(ANALYTICS_OPT_KEY, next ? '1' : '0');
+    // オフにしたら初回起動日などの記録も消す（再びオンにすると新しい端末として数える）。
+    if (!next) localStorage.removeItem(ANALYTICS_STATE_KEY);
+  }catch(e){}
+  applyAnalyticsSwitch();
+  if (next) trackRetention();
+});
+
+function initAnalytics(){
+  if (!GOATCOUNTER_CODE) return;
+  document.getElementById('analyticsSetting').hidden = false;
+  applyAnalyticsSwitch();
+  trackRetention();
+  // 開いたままのタブに翌日戻ってきた場合も数える。
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') trackRetention();
+  });
+}
 
 /* ==================================================================
    初回オンボーディング（ウォークスルー・カルーセル）
@@ -2221,6 +2333,7 @@ document.getElementById('deleteBtn').addEventListener('click', () => {
 (async function init(){
   applyPalette(loadPalette());
   applyLargeText(loadLargeText());
+  initAnalytics();
   await loadThemes();
   await loadPictogramDots();
   ringList = loadRingList();
