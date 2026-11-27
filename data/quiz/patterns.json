@@ -5,7 +5,7 @@
     "passThreshold": 3,
     "eventLocationStep": 5,
     "eventLocationMinYearDiff": 5,
-    "bodyPartMinGapDots": 1,
+    "bodyPartMinGapDots": 3,
     "choiceCountRules": [
       { "minHeldCount": 3, "maxHeldCount": 3, "choiceCount": 3 },
       { "minHeldCount": 4, "maxHeldCount": 5, "choiceCount": 4 },
